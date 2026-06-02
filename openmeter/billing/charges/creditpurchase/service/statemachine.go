@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/creditpurchase"
+	creditpurchaserealizations "github.com/openmeterio/openmeter/openmeter/billing/charges/creditpurchase/service/realizations"
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/meta"
 	chargestatemachine "github.com/openmeterio/openmeter/openmeter/billing/charges/statemachine"
 )
@@ -12,9 +13,9 @@ import (
 type stateMachine struct {
 	*chargestatemachine.Machine[creditpurchase.Charge, creditpurchase.ChargeBase, creditpurchase.Status]
 
-	Adapter creditpurchase.Adapter
-	// Realizations *realizations.Service
-	Service *service
+	Adapter      creditpurchase.Adapter
+	Realizations *creditpurchaserealizations.Service
+	Service      *service
 
 	CreditNotesSupported bool
 }
@@ -24,9 +25,9 @@ type StateMachine = chargestatemachine.StateMachine[creditpurchase.Charge]
 type StateMachineConfig struct {
 	Charge creditpurchase.Charge
 
-	Adapter creditpurchase.Adapter
-	// Realizations *realizations.Service
-	Service *service
+	Adapter      creditpurchase.Adapter
+	Realizations *creditpurchaserealizations.Service
+	Service      *service
 
 	CreditNotesSupported bool
 }
@@ -48,6 +49,7 @@ func newStateMachineBase(config StateMachineConfig) (*stateMachine, error) {
 
 	out := &stateMachine{
 		Adapter:              config.Adapter,
+		Realizations:         config.Realizations,
 		Service:              config.Service,
 		CreditNotesSupported: config.CreditNotesSupported,
 	}

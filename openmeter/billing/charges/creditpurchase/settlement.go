@@ -47,8 +47,8 @@ func (s GenericSettlement) Validate() error {
 		errs = append(errs, fmt.Errorf("settlement currency: %w", err))
 	}
 
-	if s.CostBasis.IsNegative() {
-		errs = append(errs, fmt.Errorf("cost basis must be zero or positive"))
+	if !s.CostBasis.IsPositive() {
+		errs = append(errs, fmt.Errorf("cost basis must be positive"))
 	}
 
 	return models.NewNillableGenericValidationError(errors.Join(errs...))
@@ -71,9 +71,10 @@ func (s InvoiceSettlement) Validate() error {
 type InitialPaymentSettlementStatus string
 
 const (
-	CreatedInitialPaymentSettlementStatus    InitialPaymentSettlementStatus = "created"
-	AuthorizedInitialPaymentSettlementStatus InitialPaymentSettlementStatus = "authorized"
-	SettledInitialPaymentSettlementStatus    InitialPaymentSettlementStatus = "settled"
+	CreatedInitialPaymentSettlementStatus              InitialPaymentSettlementStatus = "created"
+	AuthorizedInitialPaymentSettlementStatus           InitialPaymentSettlementStatus = "authorized"
+	SettledInitialPaymentSettlementStatus              InitialPaymentSettlementStatus = "settled"
+	AuthorizedAndSettledInitialPaymentSettlementStatus InitialPaymentSettlementStatus = "authorized_and_settled"
 )
 
 func (s InitialPaymentSettlementStatus) Validate() error {
@@ -88,6 +89,7 @@ func (s InitialPaymentSettlementStatus) Values() []string {
 		string(CreatedInitialPaymentSettlementStatus),
 		string(AuthorizedInitialPaymentSettlementStatus),
 		string(SettledInitialPaymentSettlementStatus),
+		string(AuthorizedAndSettledInitialPaymentSettlementStatus),
 	}
 }
 
