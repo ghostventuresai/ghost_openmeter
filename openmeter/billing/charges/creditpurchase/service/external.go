@@ -121,8 +121,13 @@ func (s *ExternalCreditPurchaseStateMachine) InitiateExternalCreditPurchaseFromC
 
 func (s *ExternalCreditPurchaseStateMachine) AuthorizeExternalPayment(ctx context.Context) error {
 	if s.Charge.Realizations.ExternalPaymentSettlement != nil {
-		_, err := s.Realizations.AuthorizeExternalPayment(ctx, s.Charge)
-		return err
+		charge, err := s.Realizations.AuthorizeExternalPayment(ctx, s.Charge)
+		if err != nil {
+			return err
+		}
+
+		s.Charge = charge
+		return nil
 	}
 
 	if s.Charge.Status != creditpurchase.StatusActive {

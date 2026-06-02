@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/creditpurchase"
 	creditpurchaserealizations "github.com/openmeterio/openmeter/openmeter/billing/charges/creditpurchase/service/realizations"
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/meta"
 	chargestatemachine "github.com/openmeterio/openmeter/openmeter/billing/charges/statemachine"
+	"github.com/openmeterio/openmeter/pkg/models"
 )
 
 type stateMachine struct {
@@ -33,13 +35,17 @@ type StateMachineConfig struct {
 }
 
 func (c StateMachineConfig) Validate() error {
+	var errs []error
+
 	if c.Charge.ID == "" {
-		return fmt.Errorf("charge ID is required")
+		errs = append(errs, errors.New("charge ID is required"))
 	}
+
 	if c.Adapter == nil {
-		return fmt.Errorf("adapter is required")
+		errs = append(errs, errors.New("adapter is required"))
 	}
-	return nil
+
+	return models.NewNillableGenericValidationError(errors.Join(errs...))
 }
 
 func newStateMachineBase(config StateMachineConfig) (*stateMachine, error) {

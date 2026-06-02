@@ -42,7 +42,7 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("lineage service is required"))
 	}
 
-	return errors.Join(errs...)
+	return models.NewNillableGenericValidationError(errors.Join(errs...))
 }
 
 func New(config Config) (*Service, error) {
