@@ -217,7 +217,7 @@ func (s *CreditGrantTestSuite) TestCreateExternalGrantAndSettle() {
 	s.Require().NoError(err)
 
 	s.Equal(creditpurchase.SettlementTypeExternal, grant.Intent.Settlement.Type())
-	s.Equal(creditpurchase.StatusActive, grant.Status)
+	s.Equal(creditpurchase.StatusActivePaymentPending, grant.Status)
 	s.NotNil(grant.Realizations.CreditGrantRealization)
 	s.Nil(grant.Realizations.ExternalPaymentSettlement)
 
@@ -228,7 +228,7 @@ func (s *CreditGrantTestSuite) TestCreateExternalGrantAndSettle() {
 		TargetStatus: payment.StatusAuthorized,
 	})
 	s.Require().NoError(err)
-	s.Equal(creditpurchase.StatusActive, grant.Status)
+	s.Equal(creditpurchase.StatusActivePaymentAuthorized, grant.Status)
 	s.NotNil(grant.Realizations.ExternalPaymentSettlement)
 	s.Equal(payment.StatusAuthorized, grant.Realizations.ExternalPaymentSettlement.Status)
 

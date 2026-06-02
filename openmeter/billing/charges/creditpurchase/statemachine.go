@@ -11,16 +11,20 @@ import (
 type Status string
 
 const (
-	StatusCreated Status = Status(meta.ChargeStatusCreated)
-	StatusActive  Status = Status(meta.ChargeStatusActive)
-	StatusFinal   Status = Status(meta.ChargeStatusFinal)
-	StatusDeleted Status = Status(meta.ChargeStatusDeleted)
+	StatusCreated                 Status = Status(meta.ChargeStatusCreated)
+	StatusActive                  Status = Status(meta.ChargeStatusActive)
+	StatusActivePaymentPending    Status = "active.payment.pending"
+	StatusActivePaymentAuthorized Status = "active.payment.authorized"
+	StatusFinal                   Status = Status(meta.ChargeStatusFinal)
+	StatusDeleted                 Status = Status(meta.ChargeStatusDeleted)
 )
 
 func (Status) Values() []string {
 	return []string{
 		string(StatusCreated),
 		string(StatusActive),
+		string(StatusActivePaymentPending),
+		string(StatusActivePaymentAuthorized),
 		string(StatusFinal),
 		string(StatusDeleted),
 	}
@@ -38,5 +42,16 @@ func (s Status) ToMetaChargeStatus() (meta.ChargeStatus, error) {
 		return meta.ChargeStatusCreated, err
 	}
 
-	return meta.ChargeStatus(s), nil
+	switch s {
+	case StatusCreated:
+		return meta.ChargeStatusCreated, nil
+	case StatusActive, StatusActivePaymentPending, StatusActivePaymentAuthorized:
+		return meta.ChargeStatusActive, nil
+	case StatusFinal:
+		return meta.ChargeStatusFinal, nil
+	case StatusDeleted:
+		return meta.ChargeStatusDeleted, nil
+	default:
+		return meta.ChargeStatusCreated, models.NewGenericValidationError(fmt.Errorf("invalid status: %s", s))
+	}
 }
