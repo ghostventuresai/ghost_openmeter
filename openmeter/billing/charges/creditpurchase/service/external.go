@@ -20,6 +20,11 @@ func (s *service) onExternalCreditPurchase(ctx context.Context, charge creditpur
 
 	targetStatus := externalCreditPurchaseSettlement.InitialStatus
 
+	trigger, hasTrigger, err := externalInitialPaymentTrigger(targetStatus)
+	if err != nil {
+		return creditpurchase.Charge{}, err
+	}
+
 	stateMachine, err := NewExternalCreditPurchaseStateMachine(StateMachineConfig{
 		Charge:       charge,
 		Adapter:      s.adapter,
@@ -35,11 +40,6 @@ func (s *service) onExternalCreditPurchase(ctx context.Context, charge creditpur
 	}
 	if advancedCharge != nil {
 		charge = *advancedCharge
-	}
-
-	trigger, hasTrigger, err := externalInitialPaymentTrigger(targetStatus)
-	if err != nil {
-		return creditpurchase.Charge{}, err
 	}
 
 	if !hasTrigger {

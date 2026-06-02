@@ -69,7 +69,7 @@ func TestExternalCreditPurchaseStateMachineUsesRoundedCreditAmount(t *testing.T)
 	calc, err := charge.Intent.Currency.Calculator()
 	require.NoError(t, err)
 	require.True(t, calc.IsRoundedToPrecision(charge.Intent.CreditAmount))
-	require.Equal(t, expectedAmount.InexactFloat64(), charge.Intent.CreditAmount.InexactFloat64())
+	require.Equal(t, 100.12, charge.Intent.CreditAmount.InexactFloat64())
 
 	adapter := &externalStateMachineAdapter{}
 	lineageService := &externalStateMachineLineage{}
