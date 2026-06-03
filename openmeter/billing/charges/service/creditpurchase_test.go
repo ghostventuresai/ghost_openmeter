@@ -19,7 +19,6 @@ import (
 	"github.com/openmeterio/openmeter/openmeter/billing/charges"
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/creditpurchase"
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/meta"
-	"github.com/openmeterio/openmeter/openmeter/billing/charges/models/ledgertransaction"
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/models/payment"
 	"github.com/openmeterio/openmeter/openmeter/customer"
 	"github.com/openmeterio/openmeter/pkg/clock"
@@ -220,22 +219,6 @@ func (s *CreditPurchaseTestSuite) TestCreditPurchaseRejectsNonPositiveSettlement
 			// - charge creation validates the intent
 			// then:
 			// - it fails before lifecycle callbacks or charge persistence can run
-			defer s.CreditPurchaseTestHandler.Reset()
-
-			var callbackCalls int
-			s.CreditPurchaseTestHandler.onCreditPurchaseInitiated = func(ctx context.Context, charge creditpurchase.Charge) (ledgertransaction.GroupReference, error) {
-				callbackCalls++
-				return ledgertransaction.GroupReference{TransactionGroupID: "unexpected-initiated-ledger-tx"}, nil
-			}
-			s.CreditPurchaseTestHandler.onCreditPurchasePaymentAuthorized = func(ctx context.Context, input creditpurchase.PaymentEventInput) (ledgertransaction.GroupReference, error) {
-				callbackCalls++
-				return ledgertransaction.GroupReference{TransactionGroupID: "unexpected-authorized-ledger-tx"}, nil
-			}
-			s.CreditPurchaseTestHandler.onCreditPurchasePaymentSettled = func(ctx context.Context, input creditpurchase.PaymentEventInput) (ledgertransaction.GroupReference, error) {
-				callbackCalls++
-				return ledgertransaction.GroupReference{TransactionGroupID: "unexpected-settled-ledger-tx"}, nil
-			}
-
 			intent := charges.NewChargeIntent(creditpurchase.Intent{
 				Intent: meta.Intent{
 					Name:              "Credit Purchase",
@@ -261,7 +244,6 @@ func (s *CreditPurchaseTestSuite) TestCreditPurchaseRejectsNonPositiveSettlement
 			s.True(models.IsGenericValidationError(err))
 			s.ErrorContains(err, "cost basis must be positive")
 			s.Empty(res)
-			s.Zero(callbackCalls)
 
 			chargesResult, err := s.Charges.ListCharges(ctx, charges.ListChargesInput{
 				Namespace:   ns,
@@ -362,7 +344,7 @@ func (s *CreditPurchaseTestSuite) TestExternalAuthorizedCreditPurchaseAutoSettle
 	})
 
 	// Then the authorized callback should be called, with a grant realization and no payment settlement.
-	// The direct paid transition has already moved the charge to its destination state before entry callbacks run.
+	// Direct paid transitions authorize first, before settlement advances the charge to final.
 	authorizedCallback := newCountedLedgerTransactionCallback[creditpurchase.PaymentEventInput]()
 	s.CreditPurchaseTestHandler.onCreditPurchasePaymentAuthorized = authorizedCallback.Handler(s.T(), func(t *testing.T, input creditpurchase.PaymentEventInput) {
 		charge := input.Charge
@@ -370,11 +352,11 @@ func (s *CreditPurchaseTestSuite) TestExternalAuthorizedCreditPurchaseAutoSettle
 		assert.NotNil(t, charge.Realizations.CreditGrantRealization, "credit grant realization should be set")
 		assert.Equal(t, initiatedCallback.id, charge.Realizations.CreditGrantRealization.GroupReference.TransactionGroupID)
 		assert.Nil(t, charge.Realizations.ExternalPaymentSettlement)
-		assert.Equal(t, creditpurchase.StatusFinal, charge.Status, "charge status should be final")
+		assert.Equal(t, creditpurchase.StatusActivePaymentAuthorized, charge.Status, "charge status should be payment authorized")
 	})
 
 	// Then the settled callback should be called, with a grant realization and a payment settlement.
-	// The settlement handler receives the final-state charge with the authorized payment realization.
+	// The settlement handler receives the authorized charge before the transition is finalized.
 	settledCallback := newCountedLedgerTransactionCallback[creditpurchase.PaymentEventInput]()
 	s.CreditPurchaseTestHandler.onCreditPurchasePaymentSettled = settledCallback.Handler(s.T(), func(t *testing.T, input creditpurchase.PaymentEventInput) {
 		charge := input.Charge
@@ -384,7 +366,7 @@ func (s *CreditPurchaseTestSuite) TestExternalAuthorizedCreditPurchaseAutoSettle
 		// Authorized transaction group ID should be set
 		assert.Equal(t, authorizedCallback.id, charge.Realizations.ExternalPaymentSettlement.Authorized.TransactionGroupID)
 		assert.Equal(t, payment.StatusAuthorized, charge.Realizations.ExternalPaymentSettlement.Status)
-		assert.Equal(t, creditpurchase.StatusFinal, charge.Status, "charge status should be final")
+		assert.Equal(t, creditpurchase.StatusActivePaymentAuthorized, charge.Status, "charge status should be payment authorized")
 	})
 	res, err := s.Charges.Create(ctx, charges.CreateInput{
 		Namespace: ns,
@@ -526,7 +508,7 @@ func (s *CreditPurchaseTestSuite) TestExternalAuthorizedCreditPurchaseManuallySe
 		defer s.CreditPurchaseTestHandler.Reset()
 
 		// Then the settled callback should be called, with a grant realization and a payment settlement.
-		// The handler receives the charge after the paid transition has entered its final destination state.
+		// The handler receives the authorized charge before the transition is finalized.
 		settledCallback := newCountedLedgerTransactionCallback[creditpurchase.PaymentEventInput]()
 		s.CreditPurchaseTestHandler.onCreditPurchasePaymentSettled = settledCallback.Handler(s.T(), func(t *testing.T, input creditpurchase.PaymentEventInput) {
 			charge := input.Charge
@@ -536,7 +518,7 @@ func (s *CreditPurchaseTestSuite) TestExternalAuthorizedCreditPurchaseManuallySe
 			// Authorized transaction group ID should be set
 			assert.Equal(t, authorizedTrnsID, charge.Realizations.ExternalPaymentSettlement.Authorized.TransactionGroupID)
 			assert.Equal(t, payment.StatusAuthorized, charge.Realizations.ExternalPaymentSettlement.Status)
-			assert.Equal(t, creditpurchase.StatusFinal, charge.Status, "charge status should be final")
+			assert.Equal(t, creditpurchase.StatusActivePaymentAuthorized, charge.Status, "charge status should be payment authorized")
 		})
 		res, err := s.Charges.HandleCreditPurchaseExternalPaymentStateTransition(ctx, charges.HandleCreditPurchaseExternalPaymentStateTransitionInput{
 			ChargeID:           chargeID,

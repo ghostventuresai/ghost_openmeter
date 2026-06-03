@@ -45,11 +45,12 @@ func (s *service) onExternalCreditPurchase(ctx context.Context, charge creditpur
 		return charge, nil
 	}
 
-	if err := stateMachine.FireAndActivate(ctx, trigger); err != nil {
+	charge, err = stateMachine.FireAndAdvanceUntilStateStable(ctx, trigger)
+	if err != nil {
 		return creditpurchase.Charge{}, fmt.Errorf("fire external payment trigger %s: %w", trigger, err)
 	}
 
-	return stateMachine.GetCharge(), nil
+	return charge, nil
 }
 
 func externalInitialPaymentTrigger(status creditpurchase.InitialPaymentSettlementStatus) (meta.Trigger, error) {
@@ -67,6 +68,8 @@ func externalInitialPaymentTrigger(status creditpurchase.InitialPaymentSettlemen
 
 type ExternalCreditPurchaseStateMachine struct {
 	*stateMachine
+
+	settleAfterAuthorization bool
 }
 
 func NewExternalCreditPurchaseStateMachine(config StateMachineConfig) (*ExternalCreditPurchaseStateMachine, error) {
@@ -101,19 +104,27 @@ func (s *ExternalCreditPurchaseStateMachine) configureStates() {
 
 	s.Configure(creditpurchase.StatusActive).
 		Permit(billing.TriggerAuthorized, creditpurchase.StatusActivePaymentAuthorized).
-		Permit(billing.TriggerPaid, creditpurchase.StatusFinal)
+		Permit(billing.TriggerPaid, creditpurchase.StatusActivePaymentAuthorized)
 
 	s.Configure(creditpurchase.StatusActivePaymentPending).
-		OnEntryFrom(meta.TriggerNext, statelessx.EntryFunc(s.InitiateExternalCreditPurchaseFromCreated)).
+		OnActive(s.InitiateExternalCreditPurchaseFromCreated).
 		Permit(billing.TriggerAuthorized, creditpurchase.StatusActivePaymentAuthorized).
-		Permit(billing.TriggerPaid, creditpurchase.StatusFinal)
+		Permit(billing.TriggerPaid, creditpurchase.StatusActivePaymentAuthorized)
 
 	s.Configure(creditpurchase.StatusActivePaymentAuthorized).
-		OnEntryFrom(billing.TriggerAuthorized, statelessx.EntryFunc(s.AuthorizeExternalPayment)).
-		Permit(billing.TriggerPaid, creditpurchase.StatusFinal)
+		OnActive(s.AuthorizeExternalPayment).
+		Permit(billing.TriggerPaid, creditpurchase.StatusFinal).
+		Permit(meta.TriggerNext, creditpurchase.StatusFinal, statelessx.BoolFn(s.ShouldSettleAfterAuthorization)).
+		OnExitWith(billing.TriggerPaid, func(ctx context.Context, _ ...any) error {
+			return s.SettleExternalPayment(ctx)
+		}).
+		OnExitWith(meta.TriggerNext, func(ctx context.Context, _ ...any) error {
+			return s.SettleExternalPayment(ctx)
+		})
+}
 
-	s.Configure(creditpurchase.StatusFinal).
-		OnEntryFrom(billing.TriggerPaid, statelessx.EntryFunc(s.HandleExternalPaymentPaid))
+func (s *ExternalCreditPurchaseStateMachine) ShouldSettleAfterAuthorization() bool {
+	return s.settleAfterAuthorization
 }
 
 func (s *ExternalCreditPurchaseStateMachine) InitiateExternalCreditPurchaseFromCreated(ctx context.Context) error {
@@ -155,38 +166,34 @@ func (s *ExternalCreditPurchaseStateMachine) SettleExternalPayment(ctx context.C
 	return nil
 }
 
-func (s *ExternalCreditPurchaseStateMachine) AuthorizeAndSettleExternalPayment(ctx context.Context) error {
-	currentBase := s.Charge.ChargeBase
-
-	charge, err := s.Realizations.AuthorizeExternalPayment(ctx, s.Charge)
-	if err != nil {
-		return err
-	}
-
-	charge, err = s.Realizations.SettleExternalPayment(ctx, charge)
-	if err != nil {
-		return err
-	}
-
-	charge.ChargeBase = currentBase
-	s.Charge = charge
-	return nil
-}
-
-func (s *ExternalCreditPurchaseStateMachine) HandleExternalPaymentPaid(ctx context.Context) error {
-	if s.Charge.Realizations.ExternalPaymentSettlement != nil {
-		return s.SettleExternalPayment(ctx)
-	}
-
-	return s.AuthorizeAndSettleExternalPayment(ctx)
-}
-
 func (s *service) newExternalCreditPurchaseStateMachine(charge creditpurchase.Charge) (*ExternalCreditPurchaseStateMachine, error) {
 	return NewExternalCreditPurchaseStateMachine(StateMachineConfig{
 		Charge:       charge,
 		Adapter:      s.adapter,
 		Realizations: s.realizations,
 	})
+}
+
+func (s *ExternalCreditPurchaseStateMachine) FireAndAdvanceUntilStateStable(ctx context.Context, trigger meta.Trigger) (creditpurchase.Charge, error) {
+	// Direct paid events still authorize first; the following next transition
+	// settles while leaving active.payment.authorized, before final is persisted.
+	s.settleAfterAuthorization = trigger == billing.TriggerPaid &&
+		(s.Charge.Status == creditpurchase.StatusActive || s.Charge.Status == creditpurchase.StatusActivePaymentPending)
+
+	if err := s.FireAndActivate(ctx, trigger); err != nil {
+		return creditpurchase.Charge{}, err
+	}
+
+	advancedCharge, err := s.AdvanceUntilStateStable(ctx)
+	if err != nil {
+		return creditpurchase.Charge{}, err
+	}
+
+	if advancedCharge != nil {
+		return *advancedCharge, nil
+	}
+
+	return s.GetCharge(), nil
 }
 
 func (s *service) HandleExternalPaymentAuthorized(ctx context.Context, charge creditpurchase.Charge) (creditpurchase.Charge, error) {
@@ -196,11 +203,12 @@ func (s *service) HandleExternalPaymentAuthorized(ctx context.Context, charge cr
 			return creditpurchase.Charge{}, err
 		}
 
-		if err := stateMachine.FireAndActivate(ctx, billing.TriggerAuthorized); err != nil {
+		charge, err := stateMachine.FireAndAdvanceUntilStateStable(ctx, billing.TriggerAuthorized)
+		if err != nil {
 			return creditpurchase.Charge{}, err
 		}
 
-		return stateMachine.GetCharge(), nil
+		return charge, nil
 	})
 }
 
@@ -211,10 +219,11 @@ func (s *service) HandleExternalPaymentSettled(ctx context.Context, charge credi
 			return creditpurchase.Charge{}, err
 		}
 
-		if err := stateMachine.FireAndActivate(ctx, billing.TriggerPaid); err != nil {
+		charge, err := stateMachine.FireAndAdvanceUntilStateStable(ctx, billing.TriggerPaid)
+		if err != nil {
 			return creditpurchase.Charge{}, err
 		}
 
-		return stateMachine.GetCharge(), nil
+		return charge, nil
 	})
 }
