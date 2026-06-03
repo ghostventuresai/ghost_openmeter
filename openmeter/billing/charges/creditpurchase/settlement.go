@@ -71,10 +71,9 @@ func (s InvoiceSettlement) Validate() error {
 type InitialPaymentSettlementStatus string
 
 const (
-	CreatedInitialPaymentSettlementStatus              InitialPaymentSettlementStatus = "created"
-	AuthorizedInitialPaymentSettlementStatus           InitialPaymentSettlementStatus = "authorized"
-	SettledInitialPaymentSettlementStatus              InitialPaymentSettlementStatus = "settled"
-	AuthorizedAndSettledInitialPaymentSettlementStatus InitialPaymentSettlementStatus = "authorized_and_settled"
+	CreatedInitialPaymentSettlementStatus    InitialPaymentSettlementStatus = "created"
+	AuthorizedInitialPaymentSettlementStatus InitialPaymentSettlementStatus = "authorized"
+	SettledInitialPaymentSettlementStatus    InitialPaymentSettlementStatus = "settled"
 )
 
 func (s InitialPaymentSettlementStatus) Validate() error {
@@ -89,7 +88,6 @@ func (s InitialPaymentSettlementStatus) Values() []string {
 		string(CreatedInitialPaymentSettlementStatus),
 		string(AuthorizedInitialPaymentSettlementStatus),
 		string(SettledInitialPaymentSettlementStatus),
-		string(AuthorizedAndSettledInitialPaymentSettlementStatus),
 	}
 }
 

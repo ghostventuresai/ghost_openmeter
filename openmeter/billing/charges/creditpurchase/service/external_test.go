@@ -151,18 +151,6 @@ func TestExternalCreditPurchaseServiceRoutesInitialStatuses(t *testing.T) {
 			wantUpdateChargeCalls:   2,
 			wantUpdatedChargeStatus: creditpurchase.StatusFinal,
 		},
-		{
-			name:                    "authorized and settled",
-			initialStatus:           creditpurchase.AuthorizedAndSettledInitialPaymentSettlementStatus,
-			wantStatus:              creditpurchase.StatusFinal,
-			wantPaymentStatus:       lo.ToPtr(payment.StatusSettled),
-			wantAuthorizedCalls:     1,
-			wantSettledCalls:        1,
-			wantCreatePaymentCalls:  1,
-			wantUpdatePaymentCalls:  1,
-			wantUpdateChargeCalls:   2,
-			wantUpdatedChargeStatus: creditpurchase.StatusFinal,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// given:
@@ -187,21 +175,21 @@ func TestExternalCreditPurchaseServiceRoutesInitialStatuses(t *testing.T) {
 			handler := &externalStateMachineHandler{
 				onCreditPurchaseInitiated: func(ctx context.Context, charge creditpurchase.Charge) (ledgertransaction.GroupReference, error) {
 					initiatedCalls++
-					require.Equal(t, creditpurchase.StatusCreated, charge.Status)
+					require.Equal(t, creditpurchase.StatusActivePaymentPending, charge.Status)
 					require.Nil(t, charge.Realizations.CreditGrantRealization)
 					require.Nil(t, charge.Realizations.ExternalPaymentSettlement)
 					return ledgertransaction.GroupReference{TransactionGroupID: "initiated-ledger-tx"}, nil
 				},
 				onCreditPurchasePaymentAuthorized: func(ctx context.Context, input creditpurchase.PaymentEventInput) (ledgertransaction.GroupReference, error) {
 					authorizedCalls++
-					require.Equal(t, creditpurchase.StatusActivePaymentPending, input.Charge.Status)
+					require.Equal(t, tc.wantStatus, input.Charge.Status)
 					require.NotNil(t, input.Charge.Realizations.CreditGrantRealization)
 					require.Nil(t, input.Charge.Realizations.ExternalPaymentSettlement)
 					return ledgertransaction.GroupReference{TransactionGroupID: "authorized-ledger-tx"}, nil
 				},
 				onCreditPurchasePaymentSettled: func(ctx context.Context, input creditpurchase.PaymentEventInput) (ledgertransaction.GroupReference, error) {
 					settledCalls++
-					require.Equal(t, creditpurchase.StatusActivePaymentAuthorized, input.Charge.Status)
+					require.Equal(t, tc.wantStatus, input.Charge.Status)
 					require.NotNil(t, input.Charge.Realizations.CreditGrantRealization)
 					require.NotNil(t, input.Charge.Realizations.ExternalPaymentSettlement)
 					require.Equal(t, payment.StatusAuthorized, input.Charge.Realizations.ExternalPaymentSettlement.Status)
@@ -305,7 +293,11 @@ func TestExternalCreditPurchaseStateMachineAuthorizesAndSettlesPayment(t *testin
 	// - the payment is authorized and then settled
 	// then:
 	// - payment realization moves to settled and the charge becomes final
-	charge, handler := newAuthorizeSettleFixture(t)
+	charge, handler := newAuthorizeSettleFixture(
+		t,
+		creditpurchase.StatusActivePaymentAuthorized,
+		creditpurchase.StatusFinal,
+	)
 	adapter := &externalStateMachineAdapter{}
 	lineageService := &externalStateMachineLineage{}
 	realizationsService := newExternalStateMachineRealizations(t, adapter, handler, lineageService)
@@ -340,6 +332,63 @@ func TestExternalCreditPurchaseStateMachineAuthorizesAndSettlesPayment(t *testin
 	require.Equal(t, 2, adapter.updateChargeCalls)
 }
 
+func TestExternalCreditPurchaseStateMachineAuthorizationUsesRealizationDuplicateGuard(t *testing.T) {
+	// given:
+	// - a payment-pending external credit-purchase charge that already has an authorized payment realization
+	// when:
+	// - the state machine receives another authorized trigger
+	// then:
+	// - the realization service reports the duplicate payment and the charge status is not persisted
+	charge := newExternalStateMachineTestCharge(creditpurchase.StatusActivePaymentPending, alpacadecimal.NewFromFloat(0.5))
+	charge.Realizations.CreditGrantRealization = &ledgertransaction.TimedGroupReference{
+		GroupReference: ledgertransaction.GroupReference{TransactionGroupID: "initiated-ledger-tx"},
+		Time:           time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	charge.Realizations.ExternalPaymentSettlement = &payment.External{
+		Payment: payment.Payment{
+			NamespacedID: models.NamespacedID{
+				Namespace: charge.Namespace,
+				ID:        "external-payment-1",
+			},
+			Base: payment.Base{
+				ServicePeriod: charge.Intent.ServicePeriod,
+				Amount:        charge.Intent.CreditAmount,
+				Status:        payment.StatusAuthorized,
+				Authorized: &ledgertransaction.TimedGroupReference{
+					GroupReference: ledgertransaction.GroupReference{TransactionGroupID: "authorized-ledger-tx"},
+					Time:           time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+				},
+			},
+		},
+	}
+
+	adapter := &externalStateMachineAdapter{}
+	lineageService := &externalStateMachineLineage{}
+	var authorizedCalls int
+	handler := &externalStateMachineHandler{
+		onCreditPurchasePaymentAuthorized: func(ctx context.Context, input creditpurchase.PaymentEventInput) (ledgertransaction.GroupReference, error) {
+			authorizedCalls++
+			return ledgertransaction.GroupReference{TransactionGroupID: "authorized-ledger-tx-2"}, nil
+		},
+	}
+	realizationsService := newExternalStateMachineRealizations(t, adapter, handler, lineageService)
+
+	stateMachine, err := NewExternalCreditPurchaseStateMachine(StateMachineConfig{
+		Charge:       charge,
+		Adapter:      adapter,
+		Realizations: realizationsService,
+	})
+	require.NoError(t, err)
+
+	err = stateMachine.FireAndActivate(t.Context(), billing.TriggerAuthorized)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, payment.ErrPaymentAlreadyAuthorized)
+	require.Zero(t, authorizedCalls)
+	require.Zero(t, adapter.createExternalPaymentCalls)
+	require.Zero(t, adapter.updateChargeCalls)
+}
+
 func TestExternalCreditPurchaseStateMachineAuthorizesAndSettlesInSingleTransition(t *testing.T) {
 	// given:
 	// - a payment-pending external credit-purchase charge with no payment realization
@@ -347,7 +396,11 @@ func TestExternalCreditPurchaseStateMachineAuthorizesAndSettlesInSingleTransitio
 	// - the state machine receives the paid trigger
 	// then:
 	// - it books authorization before settlement and persists the final charge status
-	charge, handler := newAuthorizeSettleFixture(t)
+	charge, handler := newAuthorizeSettleFixture(
+		t,
+		creditpurchase.StatusFinal,
+		creditpurchase.StatusFinal,
+	)
 	adapter := &externalStateMachineAdapter{}
 	lineageService := &externalStateMachineLineage{}
 	realizationsService := newExternalStateMachineRealizations(t, adapter, handler, lineageService)
@@ -373,7 +426,11 @@ func TestExternalCreditPurchaseStateMachineAuthorizesAndSettlesInSingleTransitio
 	require.Equal(t, 1, adapter.updateChargeCalls)
 }
 
-func newAuthorizeSettleFixture(t *testing.T) (creditpurchase.Charge, *externalStateMachineHandler) {
+func newAuthorizeSettleFixture(
+	t *testing.T,
+	wantAuthorizedChargeStatus creditpurchase.Status,
+	wantSettledChargeStatus creditpurchase.Status,
+) (creditpurchase.Charge, *externalStateMachineHandler) {
 	t.Helper()
 
 	charge := newExternalStateMachineTestCharge(creditpurchase.StatusActivePaymentPending, alpacadecimal.NewFromFloat(0.5))
@@ -384,12 +441,12 @@ func newAuthorizeSettleFixture(t *testing.T) (creditpurchase.Charge, *externalSt
 
 	handler := &externalStateMachineHandler{
 		onCreditPurchasePaymentAuthorized: func(ctx context.Context, input creditpurchase.PaymentEventInput) (ledgertransaction.GroupReference, error) {
-			require.Equal(t, creditpurchase.StatusActivePaymentPending, input.Charge.Status)
+			require.Equal(t, wantAuthorizedChargeStatus, input.Charge.Status)
 			require.Nil(t, input.Charge.Realizations.ExternalPaymentSettlement)
 			return ledgertransaction.GroupReference{TransactionGroupID: "authorized-ledger-tx"}, nil
 		},
 		onCreditPurchasePaymentSettled: func(ctx context.Context, input creditpurchase.PaymentEventInput) (ledgertransaction.GroupReference, error) {
-			require.Equal(t, creditpurchase.StatusActivePaymentAuthorized, input.Charge.Status)
+			require.Equal(t, wantSettledChargeStatus, input.Charge.Status)
 			require.NotNil(t, input.Charge.Realizations.ExternalPaymentSettlement)
 			require.Equal(t, payment.StatusAuthorized, input.Charge.Realizations.ExternalPaymentSettlement.Status)
 			require.Equal(t, "authorized-ledger-tx", input.Charge.Realizations.ExternalPaymentSettlement.Authorized.TransactionGroupID)
@@ -419,7 +476,7 @@ func newExternalStateMachineTestMachine(
 	lineageService := &externalStateMachineLineage{}
 	handler := &externalStateMachineHandler{
 		onCreditPurchaseInitiated: func(ctx context.Context, charge creditpurchase.Charge) (ledgertransaction.GroupReference, error) {
-			require.Equal(t, creditpurchase.StatusCreated, charge.Status)
+			require.Equal(t, creditpurchase.StatusActivePaymentPending, charge.Status)
 			require.Nil(t, charge.Realizations.CreditGrantRealization)
 			return ledgertransaction.GroupReference{
 				TransactionGroupID: "initiated-ledger-tx",

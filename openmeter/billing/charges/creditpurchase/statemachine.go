@@ -42,16 +42,5 @@ func (s Status) ToMetaChargeStatus() (meta.ChargeStatus, error) {
 		return meta.ChargeStatusCreated, err
 	}
 
-	switch s {
-	case StatusCreated:
-		return meta.ChargeStatusCreated, nil
-	case StatusActive, StatusActivePaymentPending, StatusActivePaymentAuthorized:
-		return meta.ChargeStatusActive, nil
-	case StatusFinal:
-		return meta.ChargeStatusFinal, nil
-	case StatusDeleted:
-		return meta.ChargeStatusDeleted, nil
-	default:
-		return meta.ChargeStatusCreated, models.NewGenericValidationError(fmt.Errorf("invalid status: %s", s))
-	}
+	return meta.DetailedStatusToMetaStatus(string(s))
 }
