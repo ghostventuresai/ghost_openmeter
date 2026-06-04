@@ -8,7 +8,6 @@ import (
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/creditpurchase"
 	"github.com/openmeterio/openmeter/openmeter/billing/charges/meta"
 	"github.com/openmeterio/openmeter/pkg/framework/transaction"
-	"github.com/openmeterio/openmeter/pkg/statelessx"
 )
 
 func (s *service) onExternalCreditPurchase(ctx context.Context, charge creditpurchase.Charge) (creditpurchase.Charge, error) {
@@ -103,24 +102,29 @@ func (s *ExternalCreditPurchaseStateMachine) configureStates() {
 		Permit(meta.TriggerNext, creditpurchase.StatusActivePaymentPending)
 
 	s.Configure(creditpurchase.StatusActive).
-		Permit(billing.TriggerAuthorized, creditpurchase.StatusActivePaymentAuthorized).
-		Permit(billing.TriggerPaid, creditpurchase.StatusActivePaymentAuthorized)
+		Permit(meta.TriggerNext, creditpurchase.StatusActivePaymentPending)
+
+	s.Configure(creditpurchase.StatusActiveInitialCreditGrant).
+		Permit(meta.TriggerNext, creditpurchase.StatusActivePaymentPending).
+		OnActive(s.InitiateExternalCreditPurchaseFromCreated)
 
 	s.Configure(creditpurchase.StatusActivePaymentPending).
-		OnActive(s.InitiateExternalCreditPurchaseFromCreated).
 		Permit(billing.TriggerAuthorized, creditpurchase.StatusActivePaymentAuthorized).
-		Permit(billing.TriggerPaid, creditpurchase.StatusActivePaymentAuthorized)
+		Permit(billing.TriggerPaid, creditpurchase.StatusActivePaymentPaidAndAuthorized)
 
 	s.Configure(creditpurchase.StatusActivePaymentAuthorized).
 		OnActive(s.AuthorizeExternalPayment).
-		Permit(billing.TriggerPaid, creditpurchase.StatusFinal).
-		Permit(meta.TriggerNext, creditpurchase.StatusFinal, statelessx.BoolFn(s.ShouldSettleAfterAuthorization)).
-		OnExitWith(billing.TriggerPaid, func(ctx context.Context, _ ...any) error {
-			return s.SettleExternalPayment(ctx)
-		}).
-		OnExitWith(meta.TriggerNext, func(ctx context.Context, _ ...any) error {
-			return s.SettleExternalPayment(ctx)
-		})
+		Permit(billing.TriggerPaid, creditpurchase.StatusActivePaymentSettled)
+
+	s.Configure(creditpurchase.StatusActivePaymentPaidAndAuthorized).
+		Permit(billing.TriggerNext, creditpurchase.StatusActivePaymentSettled).
+		OnActive(s.AuthorizeExternalPayment)
+
+	s.Configure(creditpurchase.StatusActivePaymentSettled).
+		Permit(billing.TriggerNext, creditpurchase.StatusFinal).
+		OnActive(s.SettleExternalPayment)
+
+	s.Configure(creditpurchase.StatusFinal)
 }
 
 func (s *ExternalCreditPurchaseStateMachine) ShouldSettleAfterAuthorization() bool {
